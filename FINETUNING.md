@@ -190,9 +190,12 @@ Because local PyTorch on the development laptop is CPU-only (`torch.cuda.is_avai
    MODEL_WEIGHTS_PATH=weights/yolo26n.pt
    CONFIDENCE_THRESHOLD=0.50
    FOCUS_CENTER_ROI=true
+   MIN_BOX_AREA_RATIO=0.004
+   ROI_BOUNDS=0.15,0.08,0.85,0.74
    SMOOTHING_WINDOW_SIZE=5
+   PREDICTION_CACHE_TTL=8.0
    ```
-   *(Note: `.gitignore` ignores all `.pt`/`.onnx`/`.engine` files **except** `!weights/yolo26n.pt`, so our 5.2 MB fine-tuned model is tracked directly in Git for teammates while still keeping a backup on Google Drive.)*
+   *(Note: `.gitignore` ignores all `.pt`/`.onnx`/`.engine` files **except** `!weights/yolo26n.pt`, so our ~5.2 MB fine-tuned model is tracked directly in Git for teammates while still keeping a backup on Google Drive. `YOLOv26Detector` also auto-resolves relative `MODEL_WEIGHTS_PATH` values against the repository root so scripts launched from outside the repo folder still load `weights/yolo26n.pt` instead of silently falling back to the heuristic classifier.)*
 
 3. **Empty-Frame / Low-Confidence Handling (`app/detector.py`):**
    * When trained weights are loaded (`self.model is not None`), if YOLO detects **0 objects** or detections below `CONFIDENCE_THRESHOLD` (`0.50`), `YOLOv26Detector.classify_frame()` returns `{"category": "none", "bin_index": -1, "confidence": ...}` so blank bin backgrounds do not trigger false LEDs.
@@ -216,7 +219,7 @@ Because local PyTorch on the development laptop is CPU-only (`torch.cuda.is_avai
 
 ## 7. Post-Training Inference Optimizations & Live Webcam Verification
 
-After deploying `weights/yolo26n.pt`, live webcam testing revealed frame-to-frame prediction flickering, background clutter detections, and JPEG compression artifacts. We applied four targeted optimizations (verified by **54 passing pytest tests** and green GitHub Actions CI):
+After deploying `weights/yolo26n.pt`, live webcam and ESP32-S3 testing revealed frame-to-frame prediction flickering, background clutter detections, JPEG compression artifacts, and drop-timing gaps when lowering items toward the IR chute. We applied four targeted optimizations (verified by **59 passing pytest tests** and green GitHub Actions CI):
 
 1. **Temporal Majority-Vote Smoothing (`PredictionSmoother` in `app/detector.py` & `app/main.py`):**
    * Added a **5-frame sliding-window majority vote** (`SMOOTHING_WINDOW_SIZE=5` in `.env`), applied to both `WS /ws/vision` and `scripts/test_webcam.py` (`--smooth 5`).
@@ -224,27 +227,69 @@ After deploying `weights/yolo26n.pt`, live webcam testing revealed frame-to-fram
 
 2. **Handheld Center Scan Zone & Foreground Filtering (`app/detector.py`):**
    * Enabled `FOCUS_CENTER_ROI=true` by default:
-     * Restricts active detections to items centered inside the central scan zone (`18%–82%` width, `18%–88%` height).
-     * Rejects tiny distant specks (`< 1.5%` frame area, `MIN_BOX_AREA_RATIO=0.015`) and full-frame wall/shirt false positives (`> 85%` frame area, `MAX_BOX_AREA_RATIO=0.85`).
+     * Restricts active detections to items centered inside the configurable handheld scan zone (`ROI_BOUNDS=0.15,0.08,0.85,0.74` — `15%–85%` width, `8%–74%` height, excluding lower chair backrests and tabletop clutter while catching items held higher in front of the ESP32-S3 OV5640).
+     * Rejects tiny distant specks (`< 0.4%` frame area, `MIN_BOX_AREA_RATIO=0.004` — lowered from `1.5%` so thin utensils and small wrappers aren't filtered out) and full-frame wall/shirt false positives (`> 85%` frame area, `MAX_BOX_AREA_RATIO=0.85`).
      * Scores valid boxes by **confidence × center proximity × foreground size**, ensuring the handheld foreground object beats peripheral clutter.
 
-3. **Webcam Testing Tool Fixes & Smooth Viewfinder (`scripts/test_webcam.py`):**
+3. **Drop-Event Prediction Cache Hold & Consume-on-Drop (`app/main.py`):**
+   * Added `PREDICTION_CACHE_TTL=8.0` so when a user moves trash out of the camera's view to drop it into the bin, subsequent `none` frames do **not** overwrite the cached prediction before the IR break-beam sensor fires.
+   * When `POST /internal/verify-drop` triggers, the server consumes (`pop`) the cached prediction once and ignores stale entries older than `PREDICTION_CACHE_TTL`, preventing IR sensor bounce or repeated detections of the same item from double-counting drops.
+
+4. **Webcam Testing Tool Fixes & Minimalist HUD (`scripts/test_webcam.py`):**
    * **Fixed Inverted JPEG Quality Scale:** ESP32 `frame2jpg` (`CAM_JPEG_QUALITY=12`) uses an inverted `0–63` scale (lower = sharper ≈ 80–85% standard quality), whereas Pillow `quality=12` severely degraded frames into blocky artifacts. Updated default `--quality` from `12` → **`80`** and decoded the actual compressed JPEG for the preview window so you see exactly what YOLO receives.
-   * **Smooth Single-Box HUD (`BoxSmoother`):** Removed noisy low-confidence background boxes; the preview draws viewfinder corner brackets (`HOLD ITEM INSIDE FRAME`) and only the single winning foreground box smoothed via Exponential Moving Average (`alpha=0.35`, `hold_frames=3`).
-   * **Windows `.venv` Auto-Switch & CLI Flags:** Fixed `.venv/Scripts/python.exe` auto-switching on Windows, added startup confirmation of loaded weights vs. heuristic fallback, added `--smooth` and `--full-frame` CLI options, and resolved `ruff` `E402` lint errors.
+   * **Minimalist Floating HUD & Smooth Single-Box Viewfinder (`BoxSmoother`):** Redesigned the preview overlay with a floating translucent status bar, `BIN` pill badge, non-overlapping telemetry, viewfinder corner brackets, and a single EMA-smoothed foreground box (`alpha=0.35`, `hold_frames=3`).
+   * **Windows `.venv` Auto-Switch & `.env` Loading:** Replaced detached `os.execv` with synchronous `subprocess.call` on Windows, added `load_dotenv(REPO_ROOT / ".env")` on startup, added `--smooth` and `--full-frame` CLI flags, and verified clean `ruff` formatting/linting.
    * **Run live webcam verification:**
      ```powershell
      cd D:\SortSense-AI_Backend
      .venv\Scripts\python scripts/test_webcam.py
      ```
 
-4. **Known Dataset Limitations & Next Accuracy Iteration:**
-   * `GARBAGE CLASSIFICATION 3` contains **0 negative/background images** (`0 backgrounds` in test scan), mostly stock trash piles rather than handheld indoor views, and its `general` class is purely `BIODEGRADABLE` (missing campus general trash like tissues, boba cups, and snack wrappers).
-   * **Next planned improvement:** Capture ~30–40 real handheld campus items per class (using `'s'` snapshot in `scripts/test_webcam.py` or ESP32 OV5640 frames) plus ~50–80 empty/hand-only negative background frames (empty `.txt` labels), then run a 20–30 epoch transfer-learning pass starting from `weights/yolo26n.pt`.
+---
+
+## 8. Multi-Round Real-World Fine-Tuning (Rounds 2–4: Campus Webcam & ESP32-S3 OV5640)
+
+Round 1 (trained solely on Roboflow stock trash piles) contained **0 negative/background images**, missed campus general waste (tissues, face masks), and suffered severe domain shift on the real **ESP32-S3 OV5640 (`480×320`)** camera (green fluorescent tint, overexposed white highlights, and clear plastic bottles misclassified as `metal`). We ran three targeted transfer-learning rounds using two new local tooling scripts:
+
+* **`scripts/collect_data.py`:** 1-key webcam dataset collector (`0/1/2/3/n/z/q`) matching `640×480` RGB JPEG (`quality=80`), with live disk count sync.
+* **`scripts/review_labels.py`:** Interactive OpenCV human-in-the-loop label reviewer (`←`/`→`, Tick/No-Tick, JSON summary) used to achieve 100% verified bounding boxes after prompt-free segmentation auto-labeling (`yoloe-26l-seg-pf.pt`).
+
+### Round-by-Round Progression
+
+| Round | Training Bundle (Gitignored `dataset/`) | Train / Val / Test Split | Key Dataset & Strategy Upgrade |
+|---|---|---|---|
+| **Round 1** | `colab_dataset.zip` (152.0 MB) | 5,833 / 1,164 / 783 | Clean 4-class Roboflow stock baseline (`0` backgrounds, `mAP50=0.736`) |
+| **Round 2** | `colab_dataset_v2.zip` (132.7 MB) | 4,710 / 633 / 807 | Added `224` campus webcam shots (incl. `60` empty/hand/non-trash backgrounds) + balanced R1 replay → **`24/24` (100%)** on unseen webcam test |
+| **Round 3** | `colab_dataset_v3.zip` (75.9 MB) | 2,116 / 151 / 803 | Added `21` colored metal tumblers (`245` unique human-verified webcam shots) & filtered R1 stock replay to **1–2 boxes/image only** (dropping 3–358-box piles) for a `64.1%` campus / `35.9%` clean-stock ratio → **`20/20` (100%)** on unseen webcam test |
+| **Round 4 (Current)** | `colab_dataset_v4.zip` (78.8 MB) | 2,516 / 163 / 815 | Added **`120` clean real ESP32-S3 OV5640 (`480×320`) shots** (`26 plastic`, `24 paper`, `26 metal`, `22 general` incl. fruits/tissues/face masks, `22 backgrounds` incl. chair backrests). Train mix: **42.9% ESP32 (`1,080`) / 28.5% Webcam (`716`) / 28.6% clean 1–2 box stock (`720`)**, with `9.5%` empty backgrounds and `0%` val/test leakage |
+
+### Round-4 Colab L4 GPU Training Configuration
+* **Starting checkpoint:** Round-3 `best.pt` (`sortsense_best_v3.pt`), trained for **30 epochs** on Colab **L4 GPU** (`imgsz=640`, `batch=64`, `cache="ram"`, `lr0=0.002`, `erasing=0.2`, `hsv_h=0.03`, `hsv_s=0.5`, `hsv_v=0.4`).
+* **Colab CUDA Pitfall Note:** Installing plain `!pip install -q ultralytics` on newer Colab Python 3.13 runtimes can overwrite Colab's preinstalled CUDA PyTorch with a CPU wheel (`torch+cpu`). Install with `!pip install -q --no-deps ultralytics` followed by `!pip install -q ultralytics-thop` to preserve GPU acceleration.
+
+### Verified Round-4 Production Accuracy (`weights/yolo26n.pt`)
+Evaluated locally through the exact `YOLOv26Detector.classify_frame()` pipeline (`CONFIDENCE_THRESHOLD=0.50`, `FOCUS_CENTER_ROI=true`, `ROI_BOUNDS=0.15,0.08,0.85,0.74`, `MIN_BOX_AREA_RATIO=0.004`):
+
+| Benchmark Set | Round 3 | **Round 4 (`0.50`)** | Notes |
+|---|---:|---:|---|
+| **Unseen ESP32-S3 `val` + `test` (24 shots)** | 14/24 (58.3%) | **20/24 (83.3%)** | `paper 4/4`, `metal 6/6`, `general 4/4`, `none 4/4` (`0.00` max FP); `21/24 (87.5%)` at `conf>=0.45` |
+| **All 120 Clean ESP32-S3 OV5640 Shots** | 55/120 (45.8%) | **107/120 (89.2%)** | **+43.4% jump**; `metal 26/26`, `none 22/22` (`0.00` max raw score), `paper 22/24`, `general 20/22`, `plastic 17/26` (upright clear bottles fixed: `plastic 0.81–0.85`) |
+| **Unseen Campus Webcam `val` + `test` (51 shots)** | — | **49/51 (96.1%)** | `31/31` (`100%`) on `val`, `18/20` (`90%`) on `test` |
+| **Pepsi Can (`test_image.jpg`)** | — | **`metal` (`90.5%`)** | `bin_index: 2` |
+
+### Optional ESP32-S3 OV5640 Firmware Sensor Tuning
+To reduce fluorescent green tint, white pixel dots, and blown-out highlights on white plastic utensils, optionally add these lines after `esp_camera_init()` in the ESP32-S3 firmware:
+```cpp
+sensor_t *s = esp_camera_sensor_get();
+s->set_ae_level(s, -1); // Slightly lower auto-exposure to stop white highlights blowing out
+s->set_wb_mode(s, 3);   // Office/fluorescent white-balance mode
+s->set_bpc(s, 1);       // Black pixel correction
+s->set_wpc(s, 1);       // White pixel correction (removes bright sensor hot pixels)
+```
 
 ---
 
-## 8. Future Expansion: Adding `glass` (5th Bin)
+## 9. Future Expansion: Adding `glass` (5th Bin)
 
 To incorporate glass in the future:
 1. Combine `dataset/` (`0: plastic`, `1: paper`, `2: metal`, `3: general`) with `dataset/glass_archive/` (remapping `0: glass` → `4: glass`), or re-process `dataset/raw/GARBAGE CLASSIFICATION 3.v2-gc1.yolo26.zip` with `nc: 5`.
