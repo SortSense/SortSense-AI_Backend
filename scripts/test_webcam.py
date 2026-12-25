@@ -125,37 +125,81 @@ class BoxSmoother:
         return None
 
 
+def _draw_rounded_rect(
+    img: np.ndarray,
+    pt1: tuple[int, int],
+    pt2: tuple[int, int],
+    color: tuple[int, int, int],
+    radius: int = 8,
+    thickness: int = -1,
+) -> None:
+    """Draw a sleek rounded rectangle (filled if thickness < 0, else outline)."""
+    x1, y1 = pt1
+    x2, y2 = pt2
+    r = max(0, min(radius, (x2 - x1) // 2, (y2 - y1) // 2))
+    if thickness < 0:
+        cv2.rectangle(img, (x1 + r, y1), (x2 - r, y2), color, -1)
+        cv2.rectangle(img, (x1, y1 + r), (x2, y2 - r), color, -1)
+        cv2.circle(img, (x1 + r, y1 + r), r, color, -1, cv2.LINE_AA)
+        cv2.circle(img, (x2 - r, y1 + r), r, color, -1, cv2.LINE_AA)
+        cv2.circle(img, (x1 + r, y2 - r), r, color, -1, cv2.LINE_AA)
+        cv2.circle(img, (x2 - r, y2 - r), r, color, -1, cv2.LINE_AA)
+    else:
+        cv2.line(img, (x1 + r, y1), (x2 - r, y1), color, thickness, cv2.LINE_AA)
+        cv2.line(img, (x1 + r, y2), (x2 - r, y2), color, thickness, cv2.LINE_AA)
+        cv2.line(img, (x1, y1 + r), (x1, y2 - r), color, thickness, cv2.LINE_AA)
+        cv2.line(img, (x2, y1 + r), (x2, y2 - r), color, thickness, cv2.LINE_AA)
+        cv2.ellipse(img, (x1 + r, y1 + r), (r, r), 180, 0, 90, color, thickness, cv2.LINE_AA)
+        cv2.ellipse(img, (x2 - r, y1 + r), (r, r), 270, 0, 90, color, thickness, cv2.LINE_AA)
+        cv2.ellipse(img, (x1 + r, y2 - r), (r, r), 90, 0, 90, color, thickness, cv2.LINE_AA)
+        cv2.ellipse(img, (x2 - r, y2 - r), (r, r), 0, 0, 90, color, thickness, cv2.LINE_AA)
+
+
 def draw_scan_zone_guide(
     frame: np.ndarray,
     roi_bounds: tuple[float, float, float, float],
     active: bool,
 ) -> np.ndarray:
-    """Draw subtle corner brackets showing the center handheld scan zone."""
+    """Draw minimalist corner brackets showing the center handheld scan zone."""
     h, w, _ = frame.shape
     rx1, ry1, rx2, ry2 = roi_bounds
-    x1, y1, x2, y2 = int(rx1 * w), int(ry1 * h), int(rx2 * w), int(ry2 * h)
-    corner_len = 22
-    color = (110, 230, 140) if active else (150, 150, 150)
+    x1, y1 = int(rx1 * w), max(74, int(ry1 * h))
+    x2, y2 = int(rx2 * w), min(h - 36, int(ry2 * h))
+    corner_len = 20
+    color = (120, 230, 150) if active else (165, 175, 170)
     thickness = 2
 
     # 4 clean viewfinder corner brackets
-    cv2.line(frame, (x1, y1), (x1 + corner_len, y1), color, thickness)
-    cv2.line(frame, (x1, y1), (x1, y1 + corner_len), color, thickness)
-    cv2.line(frame, (x2, y1), (x2 - corner_len, y1), color, thickness)
-    cv2.line(frame, (x2, y1), (x2, y1 + corner_len), color, thickness)
-    cv2.line(frame, (x1, y2), (x1 + corner_len, y2), color, thickness)
-    cv2.line(frame, (x1, y2), (x1, y2 - corner_len), color, thickness)
-    cv2.line(frame, (x2, y2), (x2 - corner_len, y2), color, thickness)
-    cv2.line(frame, (x2, y2), (x2, y2 - corner_len), color, thickness)
+    cv2.line(frame, (x1, y1), (x1 + corner_len, y1), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x1, y1), (x1, y1 + corner_len), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x2, y1), (x2 - corner_len, y1), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x2, y1), (x2, y1 + corner_len), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x1, y2), (x1 + corner_len, y2), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x1, y2), (x1, y2 - corner_len), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x2, y2), (x2 - corner_len, y2), color, thickness, cv2.LINE_AA)
+    cv2.line(frame, (x2, y2), (x2, y2 - corner_len), color, thickness, cv2.LINE_AA)
 
     if not active:
+        prompt = "Hold item in frame"
+        (tw, th), _ = cv2.getTextSize(prompt, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+        px = (x1 + x2 - tw) // 2
+        py = y2 - 12
+        overlay = frame.copy()
+        _draw_rounded_rect(
+            overlay,
+            (px - 10, py - th - 6),
+            (px + tw + 10, py + 6),
+            (22, 26, 20),
+            radius=6,
+        )
+        cv2.addWeighted(overlay, 0.65, frame, 0.35, 0, frame)
         cv2.putText(
             frame,
-            "HOLD ITEM INSIDE FRAME",
-            (x1 + 10, y2 - 10),
+            prompt,
+            (px, py),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
-            (180, 180, 180),
+            0.45,
+            (210, 218, 212),
             1,
             cv2.LINE_AA,
         )
@@ -168,31 +212,52 @@ def draw_primary_box(
     category_name: str,
     confidence: float,
 ) -> np.ndarray:
-    """Draw only the single smoothed foreground object bounding box."""
+    """Draw a sleek single smoothed foreground bounding box with subtle tint."""
     if not smooth_xyxy or category_name == WasteCategory.NONE.value:
         return frame
 
-    x1, y1, x2, y2 = (int(round(v)) for v in smooth_xyxy)
+    h, w, _ = frame.shape
+    x1 = max(2, int(round(smooth_xyxy[0])))
+    y1 = max(72, int(round(smooth_xyxy[1])))
+    x2 = min(w - 2, int(round(smooth_xyxy[2])))
+    y2 = min(h - 34, int(round(smooth_xyxy[3])))
+    if x2 <= x1 or y2 <= y1:
+        return frame
+
     try:
         cat_enum = WasteCategory(category_name)
     except ValueError:
         cat_enum = WasteCategory.NONE
 
     color = BIN_COLORS_BGR.get(cat_enum, (200, 200, 200))
-    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
+    # Subtle 8% translucent fill tint inside the detected box
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x1, y1), (x2, y2), color, -1)
+    cv2.addWeighted(overlay, 0.08, frame, 0.92, 0, frame)
+
+    # Crisp 2px outer border
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+
+    # Clean floating pill tag anchored above/inside top-left corner
     label = f"{category_name.upper()} {int(confidence * 100)}%"
-    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-    label_y = max(92 + th, y1 - 6)
-    cv2.rectangle(frame, (x1, label_y - th - 6), (x1 + tw + 10, label_y + 4), color, -1)
+    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+    tag_x1 = min(x1, max(4, w - tw - 20))
+    tag_y2 = y1 + th + 12 if y1 < 98 else y1 - 4
+    tag_y1 = tag_y2 - th - 10
+    _draw_rounded_rect(frame, (tag_x1, tag_y1), (tag_x1 + tw + 14, tag_y2), color, radius=5)
+
+    # Choose dark or light text based on badge brightness
+    luminance = 0.114 * color[0] + 0.587 * color[1] + 0.299 * color[2]
+    text_color = (20, 24, 20) if luminance > 140 else (248, 250, 248)
     cv2.putText(
         frame,
         label,
-        (x1 + 5, label_y - 2),
+        (tag_x1 + 7, tag_y2 - 5),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        (20, 20, 20),
-        2,
+        0.48,
+        text_color,
+        1,
         cv2.LINE_AA,
     )
     return frame
@@ -210,109 +275,153 @@ def draw_hud_overlay(
     jpeg_quality: int,
     mode: str,
 ) -> np.ndarray:
-    """Render a clean status Heads-Up Display (HUD) overlay on the preview frame."""
+    """Render a sleek, minimalist floating HUD overlay with zero text overlap."""
     frame = display_frame.copy()
     h, w, _ = frame.shape
 
-    # Determine category enum
     try:
         cat_enum = WasteCategory(category_name)
     except ValueError:
         cat_enum = WasteCategory.NONE
 
-    badge_color = BIN_COLORS_BGR.get(cat_enum, (200, 200, 200))
+    is_active = bin_index >= 0 and cat_enum != WasteCategory.NONE
+    badge_color = BIN_COLORS_BGR.get(cat_enum, (180, 185, 182))
 
-    # Top banner background (semi-transparent dark overlay)
+    # 1. Floating translucent dark top pill (52px tall, generous side margins)
+    pad_x = 10
+    top_y1, top_y2 = 10, 62
     overlay = frame.copy()
-    banner_height = 85
-    cv2.rectangle(overlay, (0, 0), (w, banner_height), (20, 20, 20), -1)
-    cv2.addWeighted(overlay, 0.75, frame, 0.25, 0, frame)
+    _draw_rounded_rect(overlay, (pad_x, top_y1), (w - pad_x, top_y2), (22, 26, 20), radius=10)
+    cv2.addWeighted(overlay, 0.80, frame, 0.20, 0, frame)
+    _draw_rounded_rect(
+        frame,
+        (pad_x, top_y1),
+        (w - pad_x, top_y2),
+        (60, 72, 64),
+        radius=10,
+        thickness=1,
+    )
 
-    # Status LED color pill on the top left
-    led_radius = 16
-    cv2.circle(frame, (28, 42), led_radius, badge_color, -1)
-    cv2.circle(frame, (28, 42), led_radius, (255, 255, 255), 2)
+    # 2. Glowing LED indicator dot (left)
+    led_cx, led_cy = pad_x + 22, (top_y1 + top_y2) // 2 - 1
+    if is_active:
+        glow = frame.copy()
+        cv2.circle(glow, (led_cx, led_cy), 13, badge_color, -1, cv2.LINE_AA)
+        cv2.addWeighted(glow, 0.28, frame, 0.72, 0, frame)
+    cv2.circle(
+        frame, (led_cx, led_cy), 8, badge_color if is_active else (110, 118, 114), -1, cv2.LINE_AA
+    )
 
-    # Category title and bin index
-    cat_text = category_name.upper()
-    if bin_index >= 0:
-        bin_text = f"BIN {bin_index}"
-    else:
-        bin_text = "STANDBY"
-
+    # 3. Primary status text + separated BIN pill badge + inline confidence readout
+    title = category_name.upper() if is_active else "STANDBY"
+    title_color = badge_color if is_active else (210, 216, 212)
+    title_x = pad_x + 42
+    title_y = top_y1 + 26
     cv2.putText(
         frame,
-        f"{cat_text} ({bin_text})",
-        (55, 36),
+        title,
+        (title_x, title_y),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.85,
-        badge_color,
+        0.64,
+        title_color,
         2,
         cv2.LINE_AA,
     )
 
-    # Confidence bar and text
-    conf_percent = int(confidence * 100)
-    conf_str = f"Confidence: {conf_percent}%"
+    if is_active:
+        (tw, _), _ = cv2.getTextSize(title, cv2.FONT_HERSHEY_SIMPLEX, 0.64, 2)
+        bin_label = f"BIN {bin_index}"
+        (bw, bh), _ = cv2.getTextSize(bin_label, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+        pill_x1 = title_x + tw + 10
+        pill_y1 = title_y - bh - 5
+        pill_x2 = pill_x1 + bw + 14
+        pill_y2 = title_y + 3
+        _draw_rounded_rect(frame, (pill_x1, pill_y1), (pill_x2, pill_y2), (44, 52, 48), radius=5)
+        _draw_rounded_rect(
+            frame, (pill_x1, pill_y1), (pill_x2, pill_y2), badge_color, radius=5, thickness=1
+        )
+        cv2.putText(
+            frame,
+            bin_label,
+            (pill_x1 + 7, title_y - 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.42,
+            (235, 240, 236),
+            1,
+            cv2.LINE_AA,
+        )
+
+    conf_pct = int(confidence * 100)
+    sub_text = f"{conf_pct}% confidence" if is_active else "Scanning center zone"
     cv2.putText(
         frame,
-        conf_str,
-        (55, 65),
+        sub_text,
+        (title_x, top_y1 + 43),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        (220, 220, 220),
+        0.40,
+        (175, 185, 180),
         1,
         cv2.LINE_AA,
     )
 
-    # Confidence progress bar
-    bar_x = 220
-    bar_y = 52
-    bar_w = 120
-    bar_h = 12
-    fill_w = int(bar_w * min(1.0, max(0.0, confidence)))
-    cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (60, 60, 60), -1)
-    cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fill_w, bar_y + bar_h), badge_color, -1)
-    cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h), (180, 180, 180), 1)
-
-    # Right side: hardware emulation metrics
+    # 4. Right-aligned compact hardware telemetry (dynamically measured -> never overlaps)
     kb_size = jpeg_bytes_len / 1024.0
-    line1 = f"Res: {resolution[0]}x{resolution[1]} | Q: {jpeg_quality} | {kb_size:.1f} KB"
-    line2 = f"Latency: {latency_ms:.1f} ms | FPS: {fps:.1f} | Mode: {mode.upper()}"
+    r_line1 = f"{resolution[0]}x{resolution[1]} | Q{jpeg_quality} | {kb_size:.0f}KB"
+    r_line2 = f"{latency_ms:.0f}ms | {fps:.0f}fps | {mode.upper()}"
+    right_margin = w - pad_x - 14
 
+    (w1, _), _ = cv2.getTextSize(r_line1, cv2.FONT_HERSHEY_SIMPLEX, 0.40, 1)
+    (w2, _), _ = cv2.getTextSize(r_line2, cv2.FONT_HERSHEY_SIMPLEX, 0.40, 1)
     cv2.putText(
         frame,
-        line1,
-        (w - 340, 32),
+        r_line1,
+        (right_margin - w1, top_y1 + 24),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.48,
-        (200, 200, 200),
+        0.40,
+        (185, 195, 190),
         1,
         cv2.LINE_AA,
     )
     cv2.putText(
         frame,
-        line2,
-        (w - 340, 60),
+        r_line2,
+        (right_margin - w2, top_y1 + 43),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.48,
-        (160, 220, 160),
+        0.40,
+        (140, 225, 165),
         1,
         cv2.LINE_AA,
     )
 
-    # Bottom helper bar
-    bottom_overlay = frame.copy()
-    cv2.rectangle(bottom_overlay, (0, h - 28), (w, h), (15, 15, 15), -1)
-    cv2.addWeighted(bottom_overlay, 0.7, frame, 0.3, 0, frame)
-    helper_text = "Press 'q' to quit | 's' to save snapshot | 'space' to pause"
+    # 5. Razor-thin 3px confidence bar cleanly tucked along the bottom of the top pill
+    bar_x1, bar_x2 = pad_x + 12, w - pad_x - 12
+    bar_y1, bar_y2 = top_y2 - 5, top_y2 - 2
+    cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), (52, 60, 56), -1)
+    fill_w = int((bar_x2 - bar_x1) * min(1.0, max(0.0, confidence)))
+    if fill_w > 0:
+        cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x1 + fill_w, bar_y2), badge_color, -1)
+
+    # 6. Minimal centered bottom hotkey pill (instead of a heavy full-width bar)
+    helper_text = "Q Quit   |   S Snapshot   |   Space Pause"
+    (hw, hh), _ = cv2.getTextSize(helper_text, cv2.FONT_HERSHEY_SIMPLEX, 0.40, 1)
+    hx = (w - hw) // 2
+    hy = h - 13
+    bottom_ov = frame.copy()
+    _draw_rounded_rect(
+        bottom_ov,
+        (hx - 14, hy - hh - 6),
+        (hx + hw + 14, hy + 6),
+        (20, 24, 18),
+        radius=8,
+    )
+    cv2.addWeighted(bottom_ov, 0.72, frame, 0.28, 0, frame)
     cv2.putText(
         frame,
         helper_text,
-        (12, h - 9),
+        (hx, hy),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.45,
-        (180, 180, 180),
+        0.40,
+        (190, 200, 195),
         1,
         cv2.LINE_AA,
     )
