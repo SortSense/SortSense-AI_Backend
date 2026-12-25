@@ -113,3 +113,27 @@ def test_websocket_vision_temporal_smoothing_blocks_single_glitch():
         r_glitch = websocket.receive_json()
         assert r_glitch["category"] == "plastic"
         assert r_glitch["bin_index"] == 0
+
+
+def test_websocket_none_preserves_recent_prediction_in_cache():
+    """Empty frames while lowering trash into chute must not wipe cached prediction before TTL."""
+    jpeg_bytes = create_jpeg_bytes()
+
+    with client.websocket_connect("/ws/vision?station_id=ST-HOLD") as websocket:
+        # Scan plastic item
+        websocket.send_bytes(jpeg_bytes)
+        r1 = websocket.receive_json()
+        assert r1["category"] == "plastic"
+        assert station_prediction_cache["ST-HOLD"]["category"] == "plastic"
+
+        # User lowers hand away from camera -> 4 'none' frames flip live WS output to 'none'
+        set_detector(MockDetector(category=WasteCategory.NONE, confidence=0.0))
+        last_ws = None
+        for _ in range(4):
+            time.sleep(0.17)
+            websocket.send_bytes(jpeg_bytes)
+            last_ws = websocket.receive_json()
+
+        assert last_ws is not None and last_ws["category"] == "none"
+        # Station cache still retains 'plastic' within TTL so IR verify-drop scores correctly!
+        assert station_prediction_cache["ST-HOLD"]["category"] == "plastic"

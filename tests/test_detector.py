@@ -259,7 +259,7 @@ def test_yolov26_center_roi_ignores_corner_and_tiny_background(tmp_path):
         focus_center_roi=True,
     )
     # 640x480 frame: corner paper (high conf 0.95 at top-left corner),
-    # tiny speck in center (<1.5% area), and held metal can in center (conf 0.80, ~25% area)
+    # tiny speck in center (<0.4% area), and held metal can in center (conf 0.80, ~25% area)
     corner_paper = _FakeBox(cls_id=1, conf=0.95, xyxy=[5, 5, 90, 90])
     tiny_speck = _FakeBox(cls_id=3, conf=0.92, xyxy=[310, 230, 330, 250])
     held_can = _FakeBox(cls_id=2, conf=0.80, xyxy=[200, 120, 440, 380])
@@ -273,6 +273,32 @@ def test_yolov26_center_roi_ignores_corner_and_tiny_background(tmp_path):
     assert detector.last_primary_detection["category"] == "metal"
 
 
+def test_yolov26_center_roi_allows_small_utensil_box(tmp_path):
+    """Center ROI keeps small/thin foreground items (chopsticks, spoons, small wrappers >= 0.4%)."""
+    detector = YOLOv26Detector(
+        weights_path=str(tmp_path / "missing.pt"),
+        confidence_threshold=0.5,
+        focus_center_roi=True,
+    )
+    # 20x180 thin utensil (~1.17% of 640x480) and 45x45 small wrapper (~0.66% of 640x480)
+    thin_spoon = _FakeBox(cls_id=0, conf=0.78, xyxy=[310, 150, 330, 330])
+    detector.model = _FakeYOLO(boxes=[thin_spoon])
+
+    result = detector.classify_frame(create_test_jpeg(640, 480))
+    assert result["category"] == "plastic"
+    assert result["bin_index"] == 0
+    assert result["confidence"] == 0.78
+    assert detector.last_primary_detection is not None
+
+    # Tiny 20x20 background speck (~0.13% of 640x480) is still rejected
+    tiny_speck = _FakeBox(cls_id=3, conf=0.92, xyxy=[310, 230, 330, 250])
+    detector.model = _FakeYOLO(boxes=[tiny_speck])
+    result_speck = detector.classify_frame(create_test_jpeg(640, 480))
+    assert result_speck["category"] == WasteCategory.NONE.value
+    assert result_speck["bin_index"] == -1
+    assert detector.last_primary_detection is None
+
+
 def test_yolov26_center_roi_rejects_full_frame_wall_box(tmp_path):
     """Center ROI ignores giant >85% frame boxes (wall/shirt false positives)."""
     detector = YOLOv26Detector(
@@ -284,6 +310,23 @@ def test_yolov26_center_roi_rejects_full_frame_wall_box(tmp_path):
     detector.model = _FakeYOLO(boxes=[wall_box])
 
     result = detector.classify_frame(create_test_jpeg(640, 480))
+    assert result["category"] == WasteCategory.NONE.value
+    assert result["bin_index"] == -1
+    assert detector.last_primary_detection is None
+
+
+def test_yolov26_center_roi_ignores_bottom_table_and_chair_clutter(tmp_path):
+    """Center ROI ignores chair backrests and stray items sitting on the table below y=0.74."""
+    detector = YOLOv26Detector(
+        weights_path=str(tmp_path / "missing.pt"),
+        confidence_threshold=0.5,
+        focus_center_roi=True,
+    )
+    # 480x320 ESP32 frame: chair backrest / table clutter centered at cy = 0.84 (> 0.74)
+    chair_box = _FakeBox(cls_id=3, conf=0.82, xyxy=[170, 225, 310, 315])
+    detector.model = _FakeYOLO(boxes=[chair_box])
+
+    result = detector.classify_frame(create_test_jpeg(480, 320))
     assert result["category"] == WasteCategory.NONE.value
     assert result["bin_index"] == -1
     assert detector.last_primary_detection is None

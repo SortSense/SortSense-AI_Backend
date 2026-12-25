@@ -59,6 +59,9 @@ FRAME_DEBOUNCE_INTERVAL = float(os.getenv("FRAME_DEBOUNCE_INTERVAL", "0.15"))
 # Sliding-window majority-vote size for temporal smoothing on /ws/vision
 SMOOTHING_WINDOW_SIZE = max(1, int(os.getenv("SMOOTHING_WINDOW_SIZE", "5")))
 
+# Seconds to retain the last non-'none' prediction while user lowers trash into the bin chute
+PREDICTION_CACHE_TTL = float(os.getenv("PREDICTION_CACHE_TTL", "8.0"))
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -167,13 +170,22 @@ async def vision_websocket(
                     confidence=float(result["confidence"]),
                 )
 
-                # Update in-memory station cache for subsequent drop verification
-                station_prediction_cache[station_id] = {
-                    "category": prediction.category.value,
-                    "bin_index": prediction.bin_index,
-                    "confidence": prediction.confidence,
-                    "timestamp": now,
-                }
+                # Update in-memory station cache for subsequent drop verification:
+                # Retain the last real trash prediction for PREDICTION_CACHE_TTL seconds so
+                # empty ('none') frames while the user lowers their hand into the chute do
+                # not wipe the prediction before the IR break-beam sensor fires.
+                if prediction.category != WasteCategory.NONE:
+                    station_prediction_cache[station_id] = {
+                        "category": prediction.category.value,
+                        "bin_index": prediction.bin_index,
+                        "confidence": prediction.confidence,
+                        "timestamp": now,
+                        "expires_at": now + PREDICTION_CACHE_TTL,
+                    }
+                else:
+                    existing = station_prediction_cache.get(station_id)
+                    if existing and existing.get("expires_at", 0.0) < now:
+                        station_prediction_cache.pop(station_id, None)
 
                 last_response = prediction.model_dump()
                 await websocket.send_json(last_response)
@@ -222,15 +234,21 @@ async def verify_drop(
     dropped_category = BIN_INDEX_TO_CATEGORY.get(bin_index, WasteCategory.GENERAL)
     dropped_in_bin = dropped_category.value
 
-    # 2. Look up most recent cached prediction
-    cached = station_prediction_cache.get(station_id)
-    if cached:
+    # 2. Consume most recent cached prediction (prevents duplicate counting on IR bounce)
+    cached = station_prediction_cache.pop(station_id, None)
+    now = time.monotonic()
+    if cached and ("expires_at" not in cached or now <= float(cached["expires_at"])):
         waste_category = cached.get("category", WasteCategory.NONE.value)
         confidence = float(cached.get("confidence", 0.0))
     else:
-        logger.warning(
-            f"No prior vision prediction cached for station '{station_id}'. Defaulting to 'none'."
-        )
+        if cached:
+            logger.info(
+                f"Cached prediction for station '{station_id}' expired before drop. Defaulting to 'none'."
+            )
+        else:
+            logger.warning(
+                f"No prior vision prediction cached for station '{station_id}'. Defaulting to 'none'."
+            )
         waste_category = WasteCategory.NONE.value
         confidence = 0.0
 

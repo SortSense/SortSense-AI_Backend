@@ -21,6 +21,7 @@ import json
 import logging
 import os
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -127,7 +128,12 @@ class YOLOv26Detector(BaseDetector):
         min_box_area_ratio: float | None = None,
         max_box_area_ratio: float | None = None,
     ) -> None:
-        self.weights_path = weights_path or os.getenv("MODEL_WEIGHTS_PATH", "weights/yolo26n.pt")
+        raw_weights = weights_path or os.getenv("MODEL_WEIGHTS_PATH", "weights/yolo26n.pt")
+        if not os.path.exists(raw_weights) and not os.path.isabs(raw_weights):
+            repo_candidate = Path(__file__).resolve().parent.parent / raw_weights
+            if repo_candidate.exists():
+                raw_weights = str(repo_candidate)
+        self.weights_path = raw_weights
         self.confidence_threshold = float(
             os.getenv("CONFIDENCE_THRESHOLD", str(confidence_threshold))
         )
@@ -142,15 +148,24 @@ class YOLOv26Detector(BaseDetector):
         self.min_box_area_ratio = (
             min_box_area_ratio
             if min_box_area_ratio is not None
-            else float(os.getenv("MIN_BOX_AREA_RATIO", "0.015"))
+            else float(os.getenv("MIN_BOX_AREA_RATIO", "0.004"))
         )
         self.max_box_area_ratio = (
             max_box_area_ratio
             if max_box_area_ratio is not None
             else float(os.getenv("MAX_BOX_AREA_RATIO", "0.85"))
         )
-        # Center scan zone bounds (normalized x1, y1, x2, y2) for handheld foreground focus
-        self.roi_bounds: tuple[float, float, float, float] = (0.18, 0.18, 0.82, 0.88)
+        # Center scan zone bounds (normalized x1, y1, x2, y2) for handheld foreground focus.
+        # Bottom cutoff y2=0.74 excludes lower chair backrests and stray tabletop clutter
+        # while y1=0.08 catches items held higher in front of the ESP32-S3 OV5640 camera.
+        raw_roi = os.getenv("ROI_BOUNDS", "0.15,0.08,0.85,0.74")
+        try:
+            parts = tuple(float(v.strip()) for v in raw_roi.split(","))
+            self.roi_bounds: tuple[float, float, float, float] = (
+                parts if len(parts) == 4 else (0.15, 0.08, 0.85, 0.74)
+            )
+        except ValueError:
+            self.roi_bounds = (0.15, 0.08, 0.85, 0.74)
         self.model = None
         self.last_detections: list[dict[str, Any]] = []
         self.last_primary_detection: dict[str, Any] | None = None

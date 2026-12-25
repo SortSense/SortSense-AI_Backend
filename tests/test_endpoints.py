@@ -118,6 +118,55 @@ def test_verify_drop_no_cached_prediction():
         assert data["is_correct_sort"] is False
 
 
+def test_verify_drop_consumes_cached_prediction():
+    """Verify /internal/verify-drop consumes cache so one drop cannot be double-counted."""
+    import time
+
+    station_prediction_cache["ST-ONCE"] = {
+        "category": "metal",
+        "bin_index": 2,
+        "confidence": 0.91,
+        "timestamp": time.monotonic(),
+        "expires_at": time.monotonic() + 8.0,
+    }
+
+    with patch.object(get_cloud_client(), "post_waste_event", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = True
+
+        r1 = client.post("/internal/verify-drop", json={"station_id": "ST-ONCE", "bin_index": 2})
+        assert r1.status_code == 200
+        assert r1.json()["is_correct_sort"] is True
+        assert "ST-ONCE" not in station_prediction_cache
+
+        # Second immediate trigger without a new scanned item sees 'none'
+        r2 = client.post("/internal/verify-drop", json={"station_id": "ST-ONCE", "bin_index": 2})
+        assert r2.status_code == 200
+        assert r2.json()["waste_category"] == "none"
+        assert r2.json()["is_correct_sort"] is False
+
+
+def test_verify_drop_ignores_expired_prediction():
+    """Verify stale predictions older than PREDICTION_CACHE_TTL expire cleanly."""
+    import time
+
+    station_prediction_cache["ST-STALE"] = {
+        "category": "plastic",
+        "bin_index": 0,
+        "confidence": 0.89,
+        "timestamp": time.monotonic() - 20.0,
+        "expires_at": time.monotonic() - 1.0,
+    }
+
+    with patch.object(get_cloud_client(), "post_waste_event", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = True
+
+        resp = client.post("/internal/verify-drop", json={"station_id": "ST-STALE", "bin_index": 0})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["waste_category"] == "none"
+        assert data["is_correct_sort"] is False
+
+
 @pytest.mark.parametrize("invalid_bin", [-1, 4, 99])
 def test_verify_drop_validation_error_invalid_bin(invalid_bin):
     """Verify 422 Unprocessable Entity when bin_index is outside 0..3."""

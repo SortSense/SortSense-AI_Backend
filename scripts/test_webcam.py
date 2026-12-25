@@ -16,24 +16,34 @@ import asyncio
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-# Automatically switch to project virtual environment if available (Windows & POSIX)
+# Automatically switch to project virtual environment if available (Windows & POSIX).
+# Use subprocess.call instead of os.execv because os.execv detaches on Windows and
+# makes the parent shell prompt collide with the running child process.
 _VENV_DIR = Path(__file__).resolve().parent.parent / ".venv"
 _VENV_PYTHON = _VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 if _VENV_PYTHON.exists() and Path(sys.executable).resolve() != _VENV_PYTHON.resolve():
-    os.execv(str(_VENV_PYTHON), [str(_VENV_PYTHON)] + sys.argv)
+    raise SystemExit(subprocess.call([str(_VENV_PYTHON), *sys.argv]))
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
-# Ensure repository root is on sys.path
+# Ensure repository root is on sys.path and load project .env from any working directory
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(REPO_ROOT / ".env")
+except ImportError:
+    pass
 
 from app.detector import PredictionSmoother, classify_frame, get_detector  # noqa: E402
 from app.schemas import WasteCategory  # noqa: E402
